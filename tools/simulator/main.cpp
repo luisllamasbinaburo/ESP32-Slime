@@ -7,6 +7,7 @@
 #include "PngWriter.h"
 #include <chrono>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -76,68 +77,150 @@ void Restart() {
     if (!ready) throw std::runtime_error("Canvas allocation failed");
 }
 
-// Exact RGB565 colors used by the shared renderer and demo scene.
-std::vector<uint32_t> Palette() {
-    std::vector<uint32_t> result = {Transparent, 0xFF6A13, 0x111111, 0x24303D, 0x596674};
-    for (uint16_t c : {0x0864, 0x10E6, 0x326A, 0x1967, 0xE7FC, 0x7DF3, 0x0925}) result.push_back(Rgb(c));
-    for (int mode = 0; mode < 3; ++mode)
-        for (auto c : slime::Renderer::colors(static_cast<slime::Renderer::Color>(mode))) result.push_back(Rgb(c));
-    std::sort(result.begin(), result.end());
-    result.erase(std::unique(result.begin(), result.end()), result.end());
-    // Keep transparency at index zero for GifWriter.
-    result.erase(std::find(result.begin(), result.end(), Transparent));
-    result.insert(result.begin(), Transparent);
-    return result;
+// Demo script for the GIF: 50 fps, two 10 ms sketch ticks per frame.
+constexpr int ScriptFrames = 560;
+float ScriptAngle(int frame) {
+    // Keyframes (frame, degrees) with smooth easing in between.
+    static const int keys[][2] = {{0, 0}, {95, 0}, {130, 55}, {175, 55}, {215, -55}, {255, -55},
+        {285, 0}, {440, 0}, {470, 42}, {500, -32}, {530, 0}, {ScriptFrames, 0}};
+    for (size_t k = 0; k + 1 < std::size(keys); ++k) {
+        if (frame < keys[k + 1][0]) {
+            const float t = float(frame - keys[k][0]) / (keys[k + 1][0] - keys[k][0]);
+            const float e = 0.5f - 0.5f * std::cos(t * Pi);
+            return keys[k][1] + (keys[k + 1][1] - keys[k][1]) * e;
+        }
+    }
+    return 0;
+}
+template<class OnFrame> void Script(OnFrame&& onFrame) {
+    Restart();
+    for (int frame = 0; frame < ScriptFrames; ++frame) {
+        angle = ScriptAngle(frame);
+        if (frame == 295 || frame == 375 || frame == 450) M5.BtnA.pending = true;
+        if (frame == 340 || frame == 420 || frame == 540) M5.BtnB.pending = true;
+        Tick(10); Tick(10);
+        onFrame(frame);
+    }
 }
 
-class Recorder {
-public:
-    explicit Recorder(const std::string& path) {
-        const auto palette = Palette();
-        for (size_t i = 0; i < palette.size(); ++i) _index[palette[i]] = static_cast<uint8_t>(i);
-        const Frame f = Device();
-        if (!_gif.Open(path.c_str(), f.w, f.h, 1, palette, 0)) throw std::runtime_error("Cannot write " + path);
-    }
-    void Add() {
+// The GIF palette is whatever the script draws: a first, identical run collects it.
+std::vector<uint32_t> ScriptPalette() {
+    std::vector<bool> seen(1 << 24, false);
+    std::vector<uint32_t> palette = {Transparent};
+    seen[Transparent] = true;
+    Script([&](int) {
+        for (uint32_t c : Device().pixels)
+            if (!seen[c]) { seen[c] = true; palette.push_back(c); }
+    });
+    if (palette.size() > 256) throw std::runtime_error("The demo uses more than 256 colors");
+    return palette;
+}
+
+void ExportGif(const std::filesystem::path& out) {
+    const auto palette = ScriptPalette();
+    std::map<uint32_t, uint8_t> index;
+    for (size_t i = 0; i < palette.size(); ++i) index[palette[i]] = static_cast<uint8_t>(i);
+    GifWriter gif;
+    Restart();
+    const Frame first = Device();
+    if (!gif.Open((out / "demo.gif").string().c_str(), first.w, first.h, 1, palette, 0))
+        throw std::runtime_error("Cannot write demo.gif");
+    Script([&](int) {
         const Frame f = Device();
         std::vector<uint8_t> indices(f.pixels.size());
-        for (size_t i = 0; i < indices.size(); ++i) {
-            const auto color = _index.find(f.pixels[i]);
-            if (color == _index.end()) throw std::runtime_error("Unexpected framebuffer color");
-            indices[i] = color->second;
-        }
-        _gif.AddFrame(indices, 2); // 50 fps; two ten-millisecond ticks per frame.
-        ++_frames;
-    }
-    void Close() { _gif.Close(); std::printf("Recorded %d frames\n", _frames); }
-private:
-    GifWriter _gif;
-    std::map<uint32_t, uint8_t> _index;
-    int _frames = 0;
-};
+        for (size_t i = 0; i < indices.size(); ++i) indices[i] = index.at(f.pixels[i]);
+        gif.AddFrame(indices, 2);
+    });
+    gif.Close();
+    std::printf("Recorded %d frames, %zu colors\n", ScriptFrames, palette.size());
+}
 
-void Snapshot(const std::filesystem::path& out, const char* name) {
-    const Frame f = Device();
-    WritePng((out / name).string(), f.pixels, f.w, f.h);
+// Drops a body onto a floor and returns it at its flattest moment, just after landing.
+slime::Body Landing(slime::Material material, float width, float height, float radius) {
+    slime::Body body, flattest;
+    body.begin({width / 2, radius + 6}, radius, {4, 4, width - 5, height - 5});
+    body.setMaterial(material);
+    float best = 1e9f;
+    for (int i = 0; i < 120; ++i) {
+        body.advance(0.008f, {0, 700});
+        float top = 1e9f, bottom = -1e9f;
+        for (size_t n = 0; n < slime::Body::NodeCount; ++n) {
+            top = std::min(top, body.position(n).y); bottom = std::max(bottom, body.position(n).y);
+        }
+        if (bottom >= height - 5.5f && bottom - top < best) { best = bottom - top; flattest = body; }
+    }
+    // Hold the pose: render exactly the physics state, without interpolation.
+    flattest.advance(0.0001f, {0, 0});
+    return flattest;
+}
+
+Frame Upscale(const SimGfx& canvas, int zoom) {
+    Frame f(canvas.width() * zoom, canvas.height() * zoom);
+    for (int y = 0; y < f.h; ++y) for (int x = 0; x < f.w; ++x)
+        f.pixels[size_t(y) * f.w + x] = Rgb(canvas.px[size_t(y / zoom) * canvas.width() + x / zoom]);
+    return f;
+}
+
+void Panel(M5Canvas& canvas) {
+    canvas.fillRect(0, 0, canvas.width(), canvas.height(), SlimeApp::SkyTop);
+    canvas.fillRect(0, canvas.height() - 4, canvas.width(), 4, SlimeApp::Floor);
+    canvas.drawFastHLine(0, canvas.height() - 4, canvas.width(), SlimeApp::FloorEdge);
+}
+
+// Three materials, same drop, each at its flattest moment.
+void ExportMaterials(const std::filesystem::path& out) {
+    const char* names[] = {"SOFT SLIME", "JELLY", "RUBBER"};
+    const slime::Material materials[] = {slime::Material::Slime(), slime::Material::Jelly(), slime::Material::Rubber()};
+    constexpr int W = 120, H = 150, Gap = 6;
+    M5Canvas strip(&M5.Display);
+    strip.createSprite(3 * W + 2 * Gap, H + 16);
+    strip.fillRect(0, 0, strip.width(), strip.height(), SlimeApp::Floor);
+    for (int m = 0; m < 3; ++m) {
+        M5Canvas panel(&M5.Display);
+        panel.createSprite(W, H);
+        Panel(panel);
+        slime::Renderer renderer;
+        const slime::Body body = Landing(materials[m], W, H + 1, 34);
+        renderer.draw(panel, body, static_cast<slime::Renderer::Color>(m));
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x)
+            strip.drawPixel(m * (W + Gap) + x, y, panel.px[size_t(y) * W + x]);
+        strip.setTextColor(SlimeApp::Text);
+        strip.setTextDatum(textdatum_t::top_center);
+        strip.drawString(names[m], m * (W + Gap) + W / 2, H + 5);
+    }
+    const Frame f = Upscale(strip, 2);
+    WritePng((out / "materials.png").string(), f.pixels, f.w, f.h);
+}
+
+// The model behind the drawing: particles, edge and bending constraints.
+void ExportStructure(const std::filesystem::path& out) {
+    constexpr int W = 220, H = 170;
+    M5Canvas canvas(&M5.Display);
+    canvas.createSprite(W, H);
+    Panel(canvas);
+    const slime::Body body = Landing(slime::Material::Slime(), W, H + 1, 58);
+    slime::Renderer renderer;
+    renderer.draw(canvas, body, slime::Renderer::Color::Lime, false);
+    const uint16_t edge = 0xFFFF, node = 0xFFE0;
+    for (size_t i = 0; i < slime::Body::NodeCount; ++i) {
+        const auto a = body.position(i), b = body.position(i + 1);
+        canvas.drawLine(std::lround(a.x), std::lround(a.y), std::lround(b.x), std::lround(b.y), edge);
+    }
+    for (size_t i = 0; i < slime::Body::NodeCount; ++i)
+        canvas.fillCircle(std::lround(body.position(i).x), std::lround(body.position(i).y), 2, node);
+    canvas.setTextDatum(textdatum_t::top_left);
+    canvas.setTextColor(node); canvas.drawString("o 32 particles", 6, 6);
+    canvas.setTextColor(edge); canvas.drawString("- edge constraints", 6, 16);
+    const Frame f = Upscale(canvas, 2);
+    WritePng((out / "structure.png").string(), f.pixels, f.w, f.h);
 }
 
 void Export(const std::filesystem::path& out) {
     std::filesystem::create_directories(out);
-    Restart();
-    Recorder recorder((out / "demo.gif").string());
-    for (int frame = 0; frame < 450; ++frame) {
-        const float seconds = frame * 0.02f;
-        angle = frame < 80 ? 0 : 55 * std::sin((seconds - 1.6f) * 1.6f);
-        if (frame == 115 || frame == 275 || frame == 385) M5.BtnA.pending = true;
-        if (frame == 190 || frame == 340) M5.BtnB.pending = true;
-        Tick(10); Tick(10);
-        recorder.Add();
-        if (frame == 43) Snapshot(out, "squash.png");
-        if (frame == 175) Snapshot(out, "slime.png");
-        if (frame == 310) Snapshot(out, "jelly.png");
-        if (frame == 420) Snapshot(out, "rubber.png");
-    }
-    recorder.Close();
+    ExportGif(out);
+    ExportMaterials(out);
+    ExportStructure(out);
+    std::puts("Wrote demo.gif, materials.png and structure.png");
 }
 
 void Require(bool ok, const char* message) {

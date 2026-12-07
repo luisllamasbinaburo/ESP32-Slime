@@ -9,3 +9,7 @@ setMaterial	KEYWORD2
 grab	KEYWORD2
 drag	KEYWORD2
 release	KEYWORD2
+setVolume	KEYWORD2
+takeImpact	KEYWORD2
+velocity	KEYWORD2
+Impact	KEYWORD1

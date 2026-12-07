@@ -12,6 +12,13 @@ struct Vec2 {
 };
 struct Bounds { float left, top, right, bottom; };
 
+// Strongest wall contact since the last Body::takeImpact() call.
+struct Impact {
+    float speed = 0;   // Incoming speed along the wall normal, units/second.
+    Vec2 position{};   // Where the fastest node touched the wall.
+    Vec2 normal{};     // Wall normal, pointing back into the box.
+};
+
 struct Material {
     float edge = 0.20f;       // Constraint correction per solver iteration.
     float bend = 0.035f;
@@ -38,6 +45,10 @@ public:
     // At most eight fixed steps per call, even after a long application stall.
     void advance(float elapsedSeconds, Vec2 acceleration);
     void impulse(Vec2 velocityChange);
+    // Scales the target area (0.5..1.5). Small, smooth changes make the body breathe or pop.
+    void setVolume(float scale);
+    float volume() const { return _volume; }
+    Impact takeImpact();
     bool grab(Vec2 target, float reach);
     void drag(Vec2 target);
     void release() { _grabbed = -1; }
@@ -46,8 +57,10 @@ public:
     Vec2 renderPoint(std::size_t node) const;
     Vec2 center() const;
     Vec2 renderCenter() const;
+    Vec2 velocity() const;   // Mean surface velocity, units/second.
     float area() const;
     float restArea() const { return _restArea; }
+    float targetArea() const { return _restArea * _volume; }
     float interpolation() const { return static_cast<float>(_accumulator / StepSeconds); }
     Bounds bounds() const { return _bounds; }
     bool ready() const { return _ready; }
@@ -61,7 +74,8 @@ private:
     std::array<Node, NodeCount> _nodes{};
     Bounds _bounds{0, 0, 1, 1};
     Material _material{};
-    float _restArea = 0, _edgeLength = 0, _bendLength = 0;
+    float _restArea = 0, _edgeLength = 0, _bendLength = 0, _volume = 1;
+    Impact _impact{};
     double _accumulator = 0;
     int _grabbed = -1;
     Vec2 _target{};

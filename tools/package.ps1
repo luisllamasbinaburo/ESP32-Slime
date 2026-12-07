@@ -2,27 +2,27 @@
 param()
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
-$taskRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$taskVersion = ((Get-Content (Join-Path $taskRoot 'library.properties') | Where-Object { $_ -like 'version=*' }) -split '=', 2)[1]
-$taskDist = Join-Path $taskRoot 'dist'
-New-Item -ItemType Directory -Force $taskDist | Out-Null
-$taskZipPath = Join-Path $taskDist "ESP32-Slime-$taskVersion.zip"
-$taskStream = [IO.File]::Open($taskZipPath, [IO.FileMode]::Create)
-$taskZip = New-Object IO.Compression.ZipArchive($taskStream, [IO.Compression.ZipArchiveMode]::Create)
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$version = ((Get-Content (Join-Path $root 'library.properties') | Where-Object { $_ -like 'version=*' }) -split '=', 2)[1]
+$dist = Join-Path $root 'dist'
+New-Item -ItemType Directory -Force $dist | Out-Null
+$zipPath = Join-Path $dist "ESP32-Slime-$version.zip"
+$stream = [IO.File]::Open($zipPath, [IO.FileMode]::Create)
+$zip = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Create)
 try {
-    $taskFiles = @('src', 'examples', 'docs', 'tools') | ForEach-Object {
-        Get-ChildItem -LiteralPath (Join-Path $taskRoot $_) -Recurse -File
+    $files = @('src', 'examples', 'docs', 'tools') | ForEach-Object {
+        Get-ChildItem -LiteralPath (Join-Path $root $_) -Recurse -File
     }
-    $taskFiles += @('README.md', 'LICENSE', 'THIRD_PARTY.md', 'library.properties', 'keywords.txt', 'Simulate.cmd') | ForEach-Object {
-        Get-Item -LiteralPath (Join-Path $taskRoot $_)
+    $files += @('README.md', 'LICENSE', 'THIRD_PARTY.md', 'library.properties', 'keywords.txt', 'Simulate.cmd') | ForEach-Object {
+        Get-Item -LiteralPath (Join-Path $root $_)
     }
-    foreach ($taskFile in $taskFiles) {
-        $taskRelative = $taskFile.FullName.Substring($taskRoot.Length + 1).Replace('\', '/')
-        if ($taskRelative -like 'tools/simulator/build/*') { continue }
-        $taskEntry = $taskZip.CreateEntry("ESP32-Slime/$taskRelative", [IO.Compression.CompressionLevel]::Optimal)
-        $taskEntryStream = $taskEntry.Open()
-        $taskInput = [IO.File]::OpenRead($taskFile.FullName)
-        try { $taskInput.CopyTo($taskEntryStream) } finally { $taskInput.Dispose(); $taskEntryStream.Dispose() }
+    foreach ($file in $files) {
+        $relative = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+        if ($relative -like 'tools/simulator/build/*') { continue }
+        $entry = $zip.CreateEntry("ESP32-Slime/$relative", [IO.Compression.CompressionLevel]::Optimal)
+        $entryStream = $entry.Open()
+        $source = [IO.File]::OpenRead($file.FullName)
+        try { $source.CopyTo($entryStream) } finally { $source.Dispose(); $entryStream.Dispose() }
     }
-} finally { $taskZip.Dispose(); $taskStream.Dispose() }
-Write-Output $taskZipPath
+} finally { $zip.Dispose(); $stream.Dispose() }
+Write-Output $zipPath

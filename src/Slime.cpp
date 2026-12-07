@@ -33,6 +33,8 @@ bool Body::begin(Vec2 c, float r, Bounds b) {
     _bendLength = 2 * r * std::sin(2 * Pi / NodeCount);
     _accumulator = 0;
     _grabbed = -1;
+    _volume = 1;
+    _impact = {};
     _ready = true;
     return true;
 }
@@ -67,6 +69,16 @@ void Body::impulse(Vec2 velocity) {
     for (auto& n : _nodes) n.previous = n.previous - velocity * StepSeconds;
 }
 
+void Body::setVolume(float scale) {
+    if (std::isfinite(scale)) _volume = clamp(scale, 0.5f, 1.5f);
+}
+
+Impact Body::takeImpact() {
+    const Impact result = _impact;
+    _impact = {};
+    return result;
+}
+
 bool Body::grab(Vec2 target, float reach) {
     if (!_ready || !finite(target) || !std::isfinite(reach) || reach < 0) return false;
     float best = reach * reach;
@@ -90,6 +102,11 @@ Vec2 Body::center() const {
     Vec2 sum{};
     for (const auto& n : _nodes) sum = sum + n.position;
     return sum * (1.0f / NodeCount);
+}
+Vec2 Body::velocity() const {
+    Vec2 sum{};
+    for (const auto& n : _nodes) sum = sum + (n.position - n.previous);
+    return sum * (1.0f / (NodeCount * StepSeconds));
 }
 Vec2 Body::renderPoint(std::size_t i) const {
     const auto& n = _nodes[i % NodeCount];
@@ -130,7 +147,7 @@ void Body::preserveArea() {
         sum += dot(gradient[i], gradient[i]);
     }
     if (sum < 0.00001f) return;
-    const float lambda = clamp((_restArea - area()) / sum, -0.5f, 0.5f);
+    const float lambda = clamp((targetArea() - area()) / sum, -0.5f, 0.5f);
     for (std::size_t i = 0; i < NodeCount; ++i)
         _nodes[i].position = _nodes[i].position + gradient[i] * lambda;
 }
@@ -149,11 +166,14 @@ void Body::step(Vec2 acceleration) {
         n.previous = n.position;
         n.position = n.position + velocity[i];
     }
+    // Lengths scale with the square root of the volume, so the outline can grow with the area.
+    const float scale = std::sqrt(_volume);
+    const float edge = _edgeLength * scale, bend = _bendLength * scale;
     for (int pass = 0; pass < SolverIterations; ++pass) {
         for (std::size_t k = 0; k < NodeCount; ++k) {
             const std::size_t i = (pass & 1) ? NodeCount - 1 - k : k;
-            distance(i, (i + 1) % NodeCount, _edgeLength, _material.edge);
-            distance(i, (i + 2) % NodeCount, _bendLength, _material.bend);
+            distance(i, (i + 1) % NodeCount, edge, _material.edge);
+            distance(i, (i + 2) % NodeCount, bend, _material.bend);
         }
         preserveArea();
         if (_grabbed >= 0) _nodes[static_cast<std::size_t>(_grabbed)].position = _target;
@@ -167,6 +187,13 @@ void Body::step(Vec2 acceleration) {
         // Reflect the incoming velocity, rather than the displacement after projection.
         if (hitX) { v.x = -velocity[i].x * _material.bounce; v.y *= 1 - _material.friction; }
         if (hitY) { v.y = -velocity[i].y * _material.bounce; v.x *= 1 - _material.friction; }
+        // Remember the hardest hit so the application can splash, shake or play a sound.
+        const float speedX = hitX ? std::fabs(velocity[i].x) / StepSeconds : 0;
+        const float speedY = hitY ? std::fabs(velocity[i].y) / StepSeconds : 0;
+        if (speedX > _impact.speed)
+            _impact = {speedX, n.position, {n.position.x <= _bounds.left ? 1.0f : -1.0f, 0}};
+        if (speedY > _impact.speed)
+            _impact = {speedY, n.position, {0, n.position.y <= _bounds.top ? 1.0f : -1.0f}};
         if (static_cast<int>(i) == _grabbed) v = {};
         n.previous = n.position - v;
     }

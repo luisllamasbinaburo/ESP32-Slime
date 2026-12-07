@@ -1,0 +1,15 @@
+/ESP32-Clothes/
+/tools/simulator/build/
+/build/
+/dist/
+*.log
+.vs/
+.vscode/
+__vm/
+Debug/
+Release/
+*.sln
+*.vcxproj*
+*.bin
+*.elf
+*.o
